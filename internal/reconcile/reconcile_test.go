@@ -15,12 +15,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/skaphos/oiax/internal/engine"
-	"github.com/skaphos/oiax/internal/forge"
-	"github.com/skaphos/oiax/internal/git"
-	"github.com/skaphos/oiax/internal/gittest"
-	"github.com/skaphos/oiax/internal/tmpl"
-	v1 "github.com/skaphos/oiax/pkg/api/v1"
+	"github.com/skaphos/oiax/v2/internal/engine"
+	"github.com/skaphos/oiax/v2/internal/forge"
+	"github.com/skaphos/oiax/v2/internal/git"
+	"github.com/skaphos/oiax/v2/internal/gittest"
+	"github.com/skaphos/oiax/v2/internal/tmpl"
+	v1 "github.com/skaphos/oiax/v2/pkg/api/v1"
 )
 
 // oidHex matches a full git object id, for asserting a pushed commit SHA.
@@ -131,12 +131,12 @@ func (f *fakeForge) ListManagedRequests(_ context.Context, filter forge.RequestF
 // (MergeMethods), so there is deliberately no reconcile test here that would
 // only exercise the fakeForge echo; one lands with the fence itself.
 
-func (f *fakeForge) CreateRequest(_ context.Context, req forge.CreateRequest) (engine.ChangeRequest, error) {
+func (f *fakeForge) CreateRequest(_ context.Context, req forge.CreateRequest) (forge.CreateOutcome, error) {
 	f.created = append(f.created, req)
 	if f.createErr != nil {
-		return engine.ChangeRequest{}, f.createErr
+		return forge.CreateOutcome{}, f.createErr
 	}
-	return f.createResult, nil
+	return forge.CreateOutcome{Request: f.createResult, Disposition: forge.RequestCreated, Origin: req.Origin}, nil
 }
 
 func (f *fakeForge) UpdateRequest(_ context.Context, req forge.UpdateRequest) error {
@@ -398,6 +398,92 @@ func TestPlanBaselineRungSettlesEdge(t *testing.T) {
 		if a.From == "development" && a.To == "test" {
 			t.Errorf("baseline should settle development->test, got action %+v", a)
 		}
+	}
+}
+
+// A merged managed request records the sourceHead it promoted. When the
+// promotion source is later rewritten — a force-push, or a fixture reset —
+// that object is gone and the baseline rung has nothing to resolve against.
+// The rung must switch off for the edge, the same degraded mode a shallow
+// clone produces, instead of failing the whole plan: an unresolvable recorded
+// head is absent provenance, not an error.
+func TestPlanBaselineRungSkipsUnresolvableRecordedHead(t *testing.T) {
+	r, _ := gitHarness(t)
+	checkout(t, r, "development")
+	commitOn(t, r.Dir, "app.txt", "v1\n", "c1 on development")
+
+	// Well formed, and no object in this repository has it.
+	const gone = "0123456789abcdef0123456789abcdef01234567"
+
+	f := &fakeForge{
+		merged: []engine.ChangeRequest{{
+			ID: "18", Type: engine.RequestTypePromotion,
+			Source: "development", Target: "test", SourceHead: gone,
+		}},
+	}
+	c := &Coordinator{Git: r, Forge: f, Graph: testGraph()}
+	plan, err := c.Plan(context.Background())
+	if err != nil {
+		t.Fatalf("plan must not fail on an unresolvable recorded head: %v", err)
+	}
+
+	// With the baseline contributing nothing, reachability decides: the commit
+	// is unpromoted and the edge needs a promotion request.
+	var got *engine.Action
+	for i, a := range plan.Actions {
+		if a.From == "development" && a.To == "test" {
+			got = &plan.Actions[i]
+		}
+	}
+	if got == nil {
+		t.Fatalf("want a development->test action, got %+v", plan.Actions)
+	}
+	if got.Type != engine.ActionCreatePromotionRequest {
+		t.Errorf("action type = %v, want %v", got.Type, engine.ActionCreatePromotionRequest)
+	}
+	if got.Unpromoted != 1 {
+		t.Errorf("unpromoted = %d, want 1", got.Unpromoted)
+	}
+}
+
+// The marker parser takes sourceHead verbatim out of a request body a human
+// can edit, so the recorded head is not guaranteed to be shaped like an object
+// id. git reports a malformed argument as an error rather than as a definitive
+// absence, so without a shape check at the boundary an edited marker block
+// takes the edge out permanently — the same failure this change removes for a
+// stranded head, arriving by a different route.
+func TestPlanBaselineRungSkipsMalformedRecordedHead(t *testing.T) {
+	for _, sourceHead := range []string{"not-a-sha", "HEAD~1", "development", "cae397"} {
+		t.Run(sourceHead, func(t *testing.T) {
+			r, _ := gitHarness(t)
+			checkout(t, r, "development")
+			commitOn(t, r.Dir, "app.txt", "v1\n", "c1 on development")
+
+			f := &fakeForge{
+				merged: []engine.ChangeRequest{{
+					ID: "18", Type: engine.RequestTypePromotion,
+					Source: "development", Target: "test", SourceHead: sourceHead,
+				}},
+			}
+			c := &Coordinator{Git: r, Forge: f, Graph: testGraph()}
+			plan, err := c.Plan(context.Background())
+			if err != nil {
+				t.Fatalf("plan must not fail on a malformed recorded head: %v", err)
+			}
+
+			var got *engine.Action
+			for i, a := range plan.Actions {
+				if a.From == "development" && a.To == "test" {
+					got = &plan.Actions[i]
+				}
+			}
+			if got == nil {
+				t.Fatalf("want a development->test action, got %+v", plan.Actions)
+			}
+			if got.Type != engine.ActionCreatePromotionRequest {
+				t.Errorf("action type = %v, want %v", got.Type, engine.ActionCreatePromotionRequest)
+			}
+		})
 	}
 }
 
@@ -1307,6 +1393,10 @@ func TestApplyBackflowAllCommitsDropConverges(t *testing.T) {
 	}
 	if res.Applied != 0 || res.Divergence {
 		t.Errorf("result = %+v, want Applied=0 Divergence=false (converged)", res)
+	}
+	// The drop is surfaced in the apply summary rather than vanishing.
+	if res.Dropped != 1 {
+		t.Errorf("result.Dropped = %d, want 1 (the redundant pick)", res.Dropped)
 	}
 	if len(f.pushed) != 0 || len(f.created) != 0 {
 		t.Errorf("converged backflow must push nothing and create nothing: pushed=%d created=%d", len(f.pushed), len(f.created))

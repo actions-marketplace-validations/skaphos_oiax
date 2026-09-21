@@ -161,8 +161,10 @@ ancestor of the new one, so supersede stays monotonic under concurrent
 runs that observe different heads). At most one active managed backflow
 request exists per (source,target): on a new hotfix the stale request is
 closed with an explanatory comment and the new one opened. Branches
-under `oiax/` are Oiax's to force-push and delete; no ref outside that
-namespace is ever force-pushed. The replay runs in an ephemeral detached
+under `oiax/` (`refs/heads/oiax/`) are Oiax's to force-push and delete;
+backflow never force-pushes a branch outside that namespace. The separate
+notes namespace permission below does not broaden backflow's targets.
+The replay runs in an ephemeral detached
 worktree, never the caller's checkout, and that worktree is removed on
 every exit path.
 
@@ -230,6 +232,14 @@ Under each host Oiax emits that host's native annotations and run summary
 pinned-config-ref fallback refusal below applies under any detected CI.
 See the [Azure Pipelines guide](guides/azure-pipelines.md).
 
+Linux (amd64/arm64) is the supported operating system for automation, whether
+invoked through a wrapper or the standalone CLI. macOS and Windows binaries
+remain best-effort local tools with build/unit portability checks; the full
+integration, coverage and race gates run on Linux. This support boundary does
+not change forge support or introduce a runtime OS refusal. See
+[ADR 0016](adr/0016-linux-automation-support.md) and
+[migration guidance](reference/platform-support.md).
+
 ```yaml
 name: Oiax
 
@@ -252,12 +262,12 @@ concurrency:
 
 jobs:
   reconcile:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: skaphos/oiax@v1
+      - uses: skaphos/oiax@v2
         with:
           config: .oiax.yaml
           mode: reconcile
@@ -283,7 +293,7 @@ commits with `git cherry-pick --empty=drop`, an option older git lacks
 (Ubuntu 22.04 ships 2.34, Debian bookworm 2.39, and some GHES images are
 older still). The floor is asserted once at startup, so an unsupported
 runner fails fast with a clear error naming the required version and the
-detected one rather than failing deep inside a backflow. `ubuntu-latest`
+detected one rather than failing deep inside a backflow. `ubuntu-24.04`
 satisfies this.
 
 Events are hints to reconcile, not authoritative state. The model stays
@@ -342,21 +352,51 @@ workflow annotations for warnings/errors and a plan summary written to
   validation, `--` separators), never interpolated into shell.
 - Backflow runs in an ephemeral detached worktree, never the caller's
   checkout, and that worktree is removed on every exit path.
-- Force-push is confined to the `oiax/` ref namespace.
+- Force-push authority is confined to `refs/heads/oiax/` and
+  `refs/notes/oiax/`. Notes updates require an explicit expected tip and
+  append-only commit ancestry, with no deletion or rewind; long-lived
+  branches remain protected. [ADR 0015](adr/0015-oiax-owned-notes-namespace.md)
+  records this governance extension. The notification writer is narrower:
+  `refs/notes/oiax/notifications/v1/<graph-key>`, with exact expected-tip updates
+  and no deletion or rewind of notes history.
+
+## Optional notification loop
+
+Notifications are coordinated outside the pure branch engine. Pinned policy and
+validated templates select managed creation/merge events on either forge. Core
+apply retains actual create outcomes even on partial failure; a separate origin
+comment allows later recovery without changing the ownership marker. Observation
+captures immutable event facts and verified commit snapshots where available.
+
+A Git-notes ledger owns configuration ancestry, subscription cutoffs, event facts,
+saved destination wording, claims, retry timing and terminal receipts. Concurrent
+workers use expected-tip updates and fresh reduction. No provider or delivery I/O
+occurs inside `internal/engine`. A destination failure never replaces the core
+result. An uncertain HTTP acceptance cannot be claimed as exactly-once delivery.
+
+Enabled plans expose a renderer-owned read-only preview, not engine actions.
+Disabled policy bypasses all notification I/O. Adapters receive persisted payloads
+and append mandatory facts; they never execute templates or resolve secrets.
+The shared HTTPS client resolves/connects safely and returns bounded reason codes.
+See [notification setup, limits and recovery](guides/notifications.md).
 
 ## Roadmap
 
-The unreleased implementation already includes the full equivalence
-ladder, GitHub managed-request lifecycle, the CLI and Action wrapper, and
-backflow as specified by
-[ADR 0004](adr/0004-backflow-execution.md). The first planned release is
-**v1.0.0**, which makes the configuration API, exit codes, JSON plan
-format, and managed-request metadata compatibility contracts.
+The 1.x release line includes the full equivalence ladder, GitHub
+managed-request lifecycle, the CLI and Action wrapper, and backflow as
+specified by [ADR 0004](adr/0004-backflow-execution.md). The v1.0.0
+release established the configuration API, exit codes, JSON plan format,
+and managed-request metadata as compatibility contracts.
 
 The Azure DevOps forge provider (Azure Repos managed pull requests,
 backflow branch pushes, and Azure Boards work-item conflict artifacts)
 is implemented alongside GitHub — see
 [ADR 0009](adr/0009-azure-devops-forge-provider.md).
+
+Version 2.0.0 adds optional managed-request notifications for Teams, Slack,
+and webhooks, and establishes Linux-only production automation support.
+The configuration API remains v1; release and Action major versions do not
+rename that contract. See [Upgrading to v2](guides/upgrading-v2.md).
 
 Post-1.0 candidates include native GitHub App credential minting,
 org-level defaults, request templates and reviewer assignment, provider

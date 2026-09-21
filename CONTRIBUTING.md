@@ -39,6 +39,24 @@ governance standard; the short version is below.
   migrate: what the operator must do about it
   END_COMMIT_OVERRIDE
   ```
+
+  Two ways this fails silently, both of which have cost a release entry:
+
+  - **Put the block in the PR description, never in a branch commit
+    message.** Squash-merge composes the commit from the description, so a
+    block written in a commit message is discarded with the rest of the
+    branch history.
+  - **Write the opening marker exactly once, and only as the block itself.**
+    release-please matches its *first* occurrence, so naming the marker in
+    the surrounding prose — backticks do not protect it — makes it extract
+    that prose instead. Say "the commit-override block" when you need to
+    discuss the mechanism inside a description.
+
+  Neither mistake fails the build. An unparseable override logs
+  `commit could not be parsed` in the Release Please run and drops the
+  commit from the release: no changelog entry, no `migrate:` note, green
+  run. After merging a PR that carried an override, confirm the release PR
+  actually gained the entries you expected.
 - Sign commits cryptographically and include a DCO sign-off
   (`git commit -S --signoff`). CI rejects commits without a
   `Signed-off-by:` trailer.
@@ -58,6 +76,29 @@ go -C tools tool task verify-generated  # generated CLI reference is current
 Run `go -C tools tool task --list` for everything else. Go version and
 tool pins live in `.tool-versions` and `go.mod`.
 
+Linux is the supported automation platform. CI runs `test-cover` (including
+Git-backed CLI/reconcile scenarios) and `test-race` there. macOS and Windows
+run `test-portability`: a native build of every package and an explicit unit
+suite covering the entrypoint, wrapper contracts, configuration, engine,
+provider-neutral types/markers, notification model/store/transport fixtures,
+and templates. Git-backed integration and
+provider subprocess fixtures are excluded from that task, not deleted.
+
+For a quick local check, run `go -C tools tool task test-portability`.
+The full suite remains available on any OS through `task test`, but is not
+a non-Linux support guarantee. Review new unit packages for inclusion in the
+portability task; do not add expensive subprocess scenarios to it.
+Linux has a 25-minute CI job budget with ten-minute package deadlines.
+Portability jobs have ten minutes, with three-minute unit-package deadlines.
+All existing `Test (<runner>)` check names are preserved, avoiding a
+branch-protection migration. See [platform support](docs/reference/platform-support.md)
+and [ADR 0016](docs/adr/0016-linux-automation-support.md).
+
+Notification integration/race checks and per-package coverage thresholds run
+only on Linux through `notifications:verify`. The non-Linux unit selection
+includes `internal/notification/...` but not the Git-backed notification
+CLI/coordinator scenarios. Golden JSON files retain LF on every platform.
+
 ## Generated artifacts
 
 `docs/reference/cli.md` is generated from the cobra command tree
@@ -71,7 +112,9 @@ Before touching the engine, read `docs/architecture.md`. In particular:
 - `internal/engine` is pure — no provider calls, no `internal/git` or
   `internal/forge` imports (depguard enforces this), deterministic plans.
 - Oiax never merges, never approves, never touches unmanaged requests,
-  never force-pushes outside the `oiax/` ref namespace.
+  and never force-pushes long-lived branches. Its owned ref families are
+  `refs/heads/oiax/` and `refs/notes/oiax/`; notes writes require explicit
+  expected-tip, append-only updates with no deletion or rewind (ADR 0015).
 - Exit codes and the JSON plan format are compatibility contracts;
   changes need an ADR.
 

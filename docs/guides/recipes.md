@@ -14,7 +14,7 @@ applies nothing. Watch a few real events go by, confirm the actions match
 your intent, then flip the input to `mode: reconcile`.
 
 ```yaml
-- uses: skaphos/oiax@v1
+- uses: skaphos/oiax@v2
   with:
     mode: plan          # observe only; change to `reconcile` when satisfied
 ```
@@ -49,7 +49,7 @@ on:
   workflow_dispatch:
 jobs:
   drift:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -57,7 +57,7 @@ jobs:
         run: |
           git fetch --no-tags --prune origin "+refs/heads/*:refs/remotes/origin/*"
           git remote set-head origin --auto
-      - run: go install github.com/skaphos/oiax/cmd/oiax@latest
+      - run: go install github.com/skaphos/oiax/v2/cmd/oiax@latest
       - env:
           GITHUB_TOKEN: ${{ secrets.OIAX_TOKEN }}
         run: oiax plan --detailed-exitcode   # non-zero → job fails → you get alerted
@@ -88,10 +88,10 @@ on:
     paths: [".oiax.yaml"]
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7          # PR head; default depth is fine
-      - uses: skaphos/oiax@v1
+      - uses: skaphos/oiax@v2
         with:
           mode: validate
 ```

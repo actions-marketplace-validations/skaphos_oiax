@@ -54,6 +54,110 @@ so is also worthwhile if you use squash or rebase merges, which lean
 hardest on those rungs. A [partial clone](github-action.md#large-repositories-partial-clone)
 (`--filter=blob:none`) keeps full history and is not treated as shallow.
 
+## `baseline rung unavailable: … recorded source head no longer exists`
+
+**Symptom.** A warning on one edge, and possibly a promotion request for
+content you believe was already promoted:
+
+```
+baseline rung unavailable: the merged managed request's recorded source head no longer exists, so already-promoted content can be reported unpromoted; expected when the promotion source's history was rewritten
+```
+
+**Cause.** Every merged managed request records the source head it
+promoted, and the [promotion baseline](../architecture.md#the-equivalence-ladder)
+resolves that object to decide which candidates already went through. The
+record is immutable once the request has merged, so a force-push on the
+promotion source strands it permanently — the reference never heals. Oiax
+switches the rung off for that edge and continues on the remaining rungs.
+
+This is expected in a repository whose branches are deliberately rewritten
+(a disposable fixture, a rebuilt environment branch). It is worth
+investigating if you did not expect a rewrite: something force-pushed a
+long-lived promotion source.
+
+**Fix.** Usually none — reachability, patch identity, and head-tree still
+run, and a promotion request they cannot settle is a report you can close.
+To restore the rung for that edge, make the recorded object resolvable
+again. On GitHub a merged request's head survives as `refs/pull/<n>/head`:
+
+```bash
+git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pr/*'
+```
+
+If the rewrite was not intended, find what force-pushed the source branch
+and restore it from a reflog or from a clone that predates the rewrite.
+
+### The same warning, naming a non-full object id
+
+    baseline rung unavailable: the merged managed request records a source head that is not a full object id (expected 40 or 64 lowercase hex characters), so already-promoted content can be reported unpromoted; the marker block of the request was most likely edited by hand
+
+Same consequence, different cause. Here the recorded value cannot name a
+commit at all: `sourceHead` is read verbatim out of the request body, so an
+edit to the marker block — the one thing the block asks you not to do —
+leaves a value that will never resolve.
+
+Repair it by restoring the `sourceHead` line to the full object id the
+request promoted; the `logMessage` of the merge commit, or the request's own
+commit list on the forge, will tell you which one it was. The warning names
+the offending value and the request it came from.
+
+## Notifications defer every run with `config-revision-unreachable`
+
+**Symptom.** Every `reconcile` reports the same notification diagnostic and
+nothing is ever delivered:
+
+```
+notification delivery ... reason=config-revision-unreachable
+```
+
+**Cause.** The configuration revision recorded as accepted in the notification
+ledger names a commit that no longer exists. Oiax advances notification policy
+only onto a revision it can prove descends from the accepted one, and
+`git merge-base --is-ancestor` cannot answer for a commit the repository does not
+have. A force-push, a branch rewrite or a GC of the configuration branch strands
+the record permanently: it never heals on its own, and both ordinary exits are
+closed — there is nothing left to commit a descendant onto, and deleting the
+notes ref would destroy the receipts that stop notifications being sent twice.
+
+**Fix.** First rule out a checkout that simply lacks the object, which looks
+identical from inside the repository:
+
+```bash
+git config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git fetch --prune origin
+git cat-file -e <accepted-oid>^{commit}   # local absence alone does not prove remote deletion
+```
+
+If the commit is really gone, record an audited acceptance of the revision you
+are pinning now:
+
+```bash
+oiax notifications reset --config-ref origin/main \
+  --accept-revision "$(git rev-parse origin/main)"
+```
+
+The command refuses while a different accepted commit still resolves (the exact
+already-accepted OID and digest is a no-op), from a shallow clone, or when a
+configured `origin` lacks one positive fetch mapping from the
+full `refs/heads/*` source, has any negative mapping, or otherwise fetches only
+a subset such as one branch or tags. A repository with no configured `origin`
+is also rejected. Only the commit-complete `blob:none`, `blob:limit=<n>` and
+`tree:<depth>` partial filters are accepted; other filters fail closed. Passing
+the guard is not proof that refs are fresh or that a remote deleted the commit:
+complete the fetch, confirm absence separately, and investigate operational
+failures instead of treating every local lookup error as deletion.
+The reset sends no HTTP request and preserves immutable events and existing
+attempt/receipt evidence, but it applies current subscription policy and cutoffs
+normally, which can retire ineligible nonterminal deliveries. It appends a
+permanent record of the override to the ledger. See
+[Recovering an unreachable configuration revision](notifications.md#recovering-an-unreachable-configuration-revision)
+for what the override gives up, and treat the record as a prompt to find out
+what rewrote the configuration branch.
+
+If reset reports capacity exhaustion, no override was recorded. The audit is
+bounded to 32 entries and shares the 8 MiB ledger limit; v1 provides no supported
+way to delete evidence or rewrite notes to make room.
+
 ## `git 2.45 or newer is required`
 
 **Symptom.** `plan` or `reconcile` fails immediately with:
@@ -66,7 +170,7 @@ git 2.45 or newer is required (backflow uses cherry-pick --empty=drop); detected
 `git cherry-pick --empty=drop`, added in git 2.45. (Ubuntu 22.04 ships
 2.34, Debian bookworm 2.39.)
 
-**Fix.** Use a runner with git ≥ 2.45 — `ubuntu-latest` on GitHub Actions
+**Fix.** Use a runner with git ≥ 2.45 — `ubuntu-24.04` on GitHub Actions
 satisfies it — or upgrade git locally. The `validate` and `graph`
 commands do not need it, only `plan`/`reconcile`.
 

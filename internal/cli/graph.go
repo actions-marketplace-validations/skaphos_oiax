@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/skaphos/oiax/internal/engine"
-	v1 "github.com/skaphos/oiax/pkg/api/v1"
+	"github.com/skaphos/oiax/v2/internal/engine"
+	v1 "github.com/skaphos/oiax/v2/pkg/api/v1"
 )
 
 func newGraphCommand(opts *options) *cobra.Command {
@@ -23,11 +23,11 @@ planned.`,
 			if err := requireTextOutput("graph", opts); err != nil {
 				return err
 			}
-			g, _, err := loadGraph(cmd, opts, opts.configRef)
+			loaded, err := loadGraph(cmd, opts, opts.configRef)
 			if err != nil {
 				return err
 			}
-			printGraph(cmd, g)
+			printGraph(cmd, loaded.Graph)
 			return nil
 		},
 	}

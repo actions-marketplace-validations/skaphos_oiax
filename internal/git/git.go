@@ -27,6 +27,18 @@ import (
 // never masquerade as a revision or vice versa.
 var oidPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
+// ValidOID reports whether s is shaped like a git object id, using the same
+// pattern the Runner guards its own arguments with.
+//
+// It exists for callers holding an object id that came from outside git —
+// notably a managed request's recorded sourceHead, which is parsed verbatim
+// out of a request body a human can edit. Such a caller needs to tell a value
+// that is merely absent from one that can never resolve, and the lookup
+// methods report both as an error. Checking the shape first keeps that
+// decision at the boundary where the untrusted value enters, and leaves the
+// error from a lookup meaning what it should: the lookup itself failed.
+func ValidOID(s string) bool { return oidPattern.MatchString(s) }
+
 // ErrBranchNotFound reports that a branch name resolved to neither a local
 // head nor an origin-tracking ref. It is a sentinel so callers that know why
 // the branch was expected to exist can say so: the reconcile layer wraps it
@@ -284,6 +296,164 @@ func (r *Runner) IsShallowRepository(ctx context.Context) (bool, error) {
 	return out == "true", nil
 }
 
+// Reasons reported by IncompleteObjectDatabase. They are phrased for an
+// operator error message, and are compared by identity in tests rather than by
+// their wording.
+const (
+	DatabaseShallow      = "this is a shallow clone, so history is truncated"
+	DatabaseNoOrigin     = "this checkout has no origin remote, so its object database cannot be compared with the repository"
+	DatabaseScopedFetch  = "origin's fetch configuration does not include every branch head without exclusions"
+	DatabaseCommitFilter = "origin's partial-clone filter may omit commit objects"
+)
+
+// IncompleteObjectDatabase reports why the configured checkout scope cannot
+// establish that the local object database includes every commit reachable
+// from origin's branch heads, or "" when no such limit is detectable.
+//
+// It exists for the one decision that turns a local absence into a claim about
+// the remote. `oiax notifications reset` records an audited override on the
+// strength of "this commit is gone", and that inference only holds when the
+// checkout would have the commit if origin still did.
+//
+// Two conditions break the inference:
+//
+//   - A shallow clone truncates history, so a commit on the very branch that
+//     was fetched can be absent simply because it predates the fetch depth.
+//   - A scoped checkout — `git clone --single-branch`, and actions/checkout by
+//     default — lacks an unexcluded `refs/heads/*` fetch refspec, so a commit
+//     reachable only from a branch that was never fetched is absent locally
+//     while entirely alive on origin. It reports
+//     `--is-shallow-repository=false`, which is why testing for shallowness
+//     alone does not cover it.
+//
+// Common partial-clone filters that omit only blobs and/or trees are not
+// reported: `blob:none`, `blob:limit=<n>`, and `tree:<depth>` retain commit
+// reachability. Other filters are refused conservatively because Git also
+// supports filters such as `object:type=tree` that can omit commits.
+//
+// Only origin is consulted: every other ref lookup in this package resolves
+// through refs/remotes/origin, so it is the remote the rest of Oiax reasons
+// about. These configuration checks establish fetch scope, not freshness: the
+// operator must still ensure the full fetch completed successfully and is
+// current before treating a missing commit as gone from the remote.
+func (r *Runner) IncompleteObjectDatabase(ctx context.Context) (string, error) {
+	shallow, err := r.IsShallowRepository(ctx)
+	if err != nil {
+		return "", err
+	}
+	if shallow {
+		return DatabaseShallow, nil
+	}
+	originURLs, err := r.configValues(ctx, "remote.origin.url")
+	if err != nil {
+		return "", err
+	}
+	if len(originURLs) == 0 {
+		return DatabaseNoOrigin, nil
+	}
+	filters, err := r.configValues(ctx, "remote.origin.partialclonefilter")
+	if err != nil {
+		return "", err
+	}
+	for _, filter := range filters {
+		if !commitCompletePartialFilter(filter) {
+			return DatabaseCommitFilter, nil
+		}
+	}
+	refspecs, err := r.configValues(ctx, "remote.origin.fetch")
+	if err != nil {
+		return "", err
+	}
+	fullHeads := false
+	for _, spec := range refspecs {
+		// Per git-fetch(1), a leading ^ makes a negative refspec. A ref
+		// matching a positive refspec is excluded when it matches any
+		// negative refspec, regardless of configuration order.
+		if strings.HasPrefix(spec, "^") {
+			return DatabaseScopedFetch, nil
+		}
+		spec = strings.TrimPrefix(spec, "+")
+		source, destination, mapped := strings.Cut(spec, ":")
+		if source == "refs/heads/*" && mapped && strings.Count(destination, "*") == 1 {
+			valid, err := r.validRefspecPattern(ctx, destination)
+			if err != nil {
+				return "", err
+			}
+			fullHeads = fullHeads || valid
+		}
+	}
+	if fullHeads {
+		return "", nil
+	}
+	return DatabaseScopedFetch, nil
+}
+
+func (r *Runner) validRefspecPattern(ctx context.Context, pattern string) (bool, error) {
+	_, err := r.run(ctx, "check-ref-format", "--refspec-pattern", pattern)
+	if err == nil {
+		return true, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
+// commitCompletePartialFilter recognizes the Git-documented filters that omit
+// only blobs and/or trees. Unknown and combined forms fail closed: this guard
+// is used only for an exceptional operator-authorized repair, so accepting a
+// new spelling without proving its commit semantics is the unsafe direction.
+func commitCompletePartialFilter(filter string) bool {
+	if filter == "blob:none" {
+		return true
+	}
+	prefix, value, ok := strings.Cut(filter, "=")
+	if ok && prefix == "blob:limit" {
+		if len(value) > 0 && strings.ContainsRune("kmg", rune(value[len(value)-1])) {
+			value = value[:len(value)-1]
+		}
+		_, err := strconv.ParseUint(value, 10, 64)
+		return err == nil
+	}
+	prefix, value, ok = strings.Cut(filter, ":")
+	if ok && prefix == "tree" {
+		_, err := strconv.ParseUint(value, 10, 64)
+		return err == nil
+	}
+	return false
+}
+
+// configValues reads every value of a multi-valued configuration key. A key
+// that is simply unset (exit 1) is an empty result, not an error, so a caller
+// can tell "not configured" from "git failed" — the same distinction
+// BranchExists and CommitExists draw. key is a compile-time constant, never
+// caller data, so it needs no `--` separator (git config does not accept one
+// before the key).
+func (r *Runner) configValues(ctx context.Context, key string) ([]string, error) {
+	out, err := r.run(ctx, "config", "--get-all", key)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var values []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			values = append(values, line)
+		}
+	}
+	return values, nil
+}
+
 // CheckRefFormat rejects names that are not well-formed branch names.
 // Every configured branch name passes through here before being used in
 // any other git invocation.
@@ -368,6 +538,22 @@ func (r *Runner) ShowFile(ctx context.Context, ref, path string) ([]byte, error)
 		return nil, fmt.Errorf("read %s at ref %s: %w", path, ref, err)
 	}
 	return out, nil
+}
+
+// ResolveConfigCommit captures one immutable configuration revision for every
+// subsequent configuration/template read, even if its ref moves during loading.
+func (r *Runner) ResolveConfigCommit(ctx context.Context, ref string) (string, error) {
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return "", errors.New("invalid configuration ref")
+	}
+	oid, err := r.run(ctx, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", errors.New("cannot resolve configuration ref to a commit")
+	}
+	if !notesOIDPattern.MatchString(oid) {
+		return "", errors.New("invalid configuration commit")
+	}
+	return oid, nil
 }
 
 // DefaultBranchRef resolves the repository's default branch to its
@@ -496,10 +682,41 @@ func (r *Runner) PatchIDs(ctx context.Context, base, tip string) (map[string]str
 	if err != nil {
 		return nil, err
 	}
+	return r.patchIDs(ctx, fmt.Sprintf("%s..%s", baseRev, tipRef))
+}
+
+// PatchIDsExcluding returns the stable patch-id of every non-merge commit
+// reachable from tip but from none of the excluded revisions (the git range
+// `tip ^excluded...`), keyed by commit SHA. It is PatchIDs for a walk bounded
+// by several revisions at once: the backflow "already returned" scan reads the
+// target's history back to its candidates' common ancestors, of which there can
+// be more than one. With no excluded revision the walk covers tip's whole
+// history. tip must be a branch name; each excluded revision may be a branch
+// name or an object id.
+func (r *Runner) PatchIDsExcluding(ctx context.Context, tip string, excluded ...string) (map[string]string, error) {
+	tipRef, err := r.resolveBranchRef(ctx, tip)
+	if err != nil {
+		return nil, err
+	}
+	revs := make([]string, 0, 1+len(excluded))
+	revs = append(revs, tipRef)
+	for _, ex := range excluded {
+		rev, err := r.validRev(ctx, ex)
+		if err != nil {
+			return nil, err
+		}
+		revs = append(revs, "^"+rev)
+	}
+	return r.patchIDs(ctx, revs...)
+}
+
+// patchIDs is the shared implementation behind PatchIDs and
+// PatchIDsExcluding. revs are already validated revision operands.
+func (r *Runner) patchIDs(ctx context.Context, revs ...string) (map[string]string, error) {
 	// Two steps, no shell pipe: capture the diff, then feed it to
 	// `git patch-id` on stdin.
-	rng := fmt.Sprintf("%s..%s", baseRev, tipRef)
-	diff, err := r.run(ctx, "log", "-p", "--no-color", rng)
+	args := append([]string{"log", "-p", "--no-color"}, revs...)
+	diff, err := r.run(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -523,6 +740,41 @@ func (r *Runner) PatchIDs(ctx context.Context, base, tip string) (map[string]str
 		ids[commitID] = patchID
 	}
 	return ids, nil
+}
+
+// CommonAncestors returns the best common ancestors of all the given commits
+// — `git merge-base --octopus --all` — as object ids. Every ancestor shared by
+// all the commits is reachable from at least one of the returned bases, so the
+// range `tip ^bases...` walks exactly the commits reachable from tip that are
+// NOT ancestors of every given commit; a single commit's best common ancestor
+// is itself. The backflow "already returned" scan uses this to bound its walk
+// of the target at its candidates (see reconcile.backflowReturned). The result
+// is nil when the commits share no ancestor at all (git exits 1), in which
+// case a walk bounded by it is unbounded — correct, merely slower. Each sha
+// must be an object id from prior git output and is guarded as such.
+func (r *Runner) CommonAncestors(ctx context.Context, shas ...string) ([]string, error) {
+	if len(shas) == 0 {
+		return nil, errors.New("common ancestors of no commits")
+	}
+	args := []string{"merge-base", "--octopus", "--all"}
+	for _, sha := range shas {
+		if !oidPattern.MatchString(sha) {
+			return nil, fmt.Errorf("invalid commit oid %q", sha)
+		}
+		args = append(args, sha)
+	}
+	out, err := r.run(ctx, args...)
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if out == "" {
+		return nil, nil
+	}
+	return strings.Split(out, "\n"), nil
 }
 
 // MergeCommitSHAs returns the set of merge commits (two or more parents) in
@@ -771,26 +1023,32 @@ func (e *CherryPickConflict) Error() string {
 //
 // `--empty=drop` skips a pick that reduces to an empty diff because its change
 // is already present on the target (a redundant return): that is convergence,
-// not a conflict.
+// not a conflict. Such picks leave HEAD where it was; their shas are returned
+// as dropped, in application order, so the caller can say which returns the
+// plan's content check could not see rather than let them vanish silently.
 //
-// On full success it returns the new HEAD object id. On the first commit whose
-// content genuinely conflicts (git exit code 1) it runs `git cherry-pick
-// --abort` (leaving the worktree clean) and returns a *CherryPickConflict
-// naming that commit and the count of commits applied cleanly before it;
-// nothing is pushed. Any other failure (exit code other than 1: a cancelled
-// context, a killed subprocess, a structural refusal) propagates as an
-// ordinary error rather than a *CherryPickConflict. Each sha is guarded with
-// oidPattern before use.
-func (r *Runner) CherryPick(ctx context.Context, shas []string) (string, error) {
+// On full success it returns the new HEAD object id and the dropped shas (nil
+// when every pick applied). On the first commit whose content genuinely
+// conflicts (git exit code 1) it runs `git cherry-pick --abort` (leaving the
+// worktree clean) and returns a *CherryPickConflict naming that commit and the
+// count of commits applied cleanly before it; nothing is pushed. Any other
+// failure (exit code other than 1: a cancelled context, a killed subprocess, a
+// structural refusal) propagates as an ordinary error rather than a
+// *CherryPickConflict. Each sha is guarded with oidPattern before use.
+func (r *Runner) CherryPick(ctx context.Context, shas []string) (head string, dropped []string, err error) {
+	head, err = r.run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return "", nil, err
+	}
 	for i, sha := range shas {
 		if !oidPattern.MatchString(sha) {
-			return "", fmt.Errorf("invalid commit oid %q", sha)
+			return "", nil, fmt.Errorf("invalid commit oid %q", sha)
 		}
 		// Pin the committer to the original commit's name, email and date so
 		// the replayed SHA is reproducible across runs and environments.
 		ci, err := r.run(ctx, "show", "-s", "--format=%cn%x1f%ce%x1f%cI", "--end-of-options", sha)
 		if err != nil {
-			return "", fmt.Errorf("read committer of %s: %w", sha, err)
+			return "", nil, fmt.Errorf("read committer of %s: %w", sha, err)
 		}
 		name, rest, _ := strings.Cut(ci, "\x1f")
 		email, date, _ := strings.Cut(rest, "\x1f")
@@ -802,6 +1060,15 @@ func (r *Runner) CherryPick(ctx context.Context, shas []string) (string, error) 
 		_, err = r.run(ctx, "cherry-pick", "-x", "--empty=drop", sha)
 		r.Env = nil
 		if err == nil {
+			// A dropped pick is the one success path that leaves HEAD in place.
+			after, err := r.run(ctx, "rev-parse", "HEAD")
+			if err != nil {
+				return "", nil, err
+			}
+			if after == head {
+				dropped = append(dropped, sha)
+			}
+			head = after
 			continue
 		}
 		var exitErr *exec.ExitError
@@ -810,15 +1077,15 @@ func (r *Runner) CherryPick(ctx context.Context, shas []string) (string, error) 
 			// subject before aborting (the commit object survives the abort).
 			subject, _ := r.run(ctx, "show", "-s", "--format=%s", "--end-of-options", sha)
 			_, _ = r.run(ctx, "cherry-pick", "--abort")
-			return "", &CherryPickConflict{SHA: sha, Subject: subject, Applied: i}
+			return "", nil, &CherryPickConflict{SHA: sha, Subject: subject, Applied: i}
 		}
 		// Any other exit code is an operational or structural failure, not a
 		// content conflict. Best-effort abort with a fresh context (the caller's
 		// may be cancelled), then surface the real error.
 		_, _ = r.run(context.Background(), "cherry-pick", "--abort")
-		return "", fmt.Errorf("cherry-pick %s: %w", sha, err)
+		return "", nil, fmt.Errorf("cherry-pick %s: %w", sha, err)
 	}
-	return r.run(ctx, "rev-parse", "HEAD")
+	return head, dropped, nil
 }
 
 // MergeConflict reports that a `git merge --no-ff` of the backflow source head

@@ -7,10 +7,11 @@ tags, and publishes.
 
 1. **Release PR** (`.github/workflows/release-please.yml`): every push
    to `main` runs [release-please](https://github.com/googleapis/release-please)
-   (`googleapis/release-please-action@v5`, configured by
-   `release-please-config.json`), which maintains a release pull
-   request that aggregates conventional commits into `CHANGELOG.md` and
-   bumps `.release-please-manifest.json`. GitHub-release creation is
+   (`googleapis/release-please-action` v5.0.0, SHA-pinned in the workflow
+   and configured by `release-please-config.json`), which maintains a
+   release pull request that aggregates conventional commits into
+   `CHANGELOG.md` and bumps `.release-please-manifest.json`.
+   GitHub-release creation is
    skipped (`skip-github-release: true`) — GoReleaser owns that step.
 2. **Immutable tag**: after the release PR merges, the same workflow
    pushes the corresponding full `vMAJOR.MINOR.PATCH` annotated tag (as
@@ -38,10 +39,16 @@ tags, and publishes.
 The composite Action (`action.yml`) consumes those release artifacts: it
 reads the version from `.release-please-manifest.json` at the Action ref,
 downloads that binary for the runner platform, and verifies it against
-`checksums.txt`. Consumers using `skaphos/oiax@v1` therefore receive the
-newest published `v1.x.y` wrapper and binary together; consumers can set
+`checksums.txt`. Consumers using `skaphos/oiax@v2` therefore receive the
+newest published `v2.x.y` wrapper and binary together; consumers can set
 the Action's `version` input to a full tag when they need an exact binary
 within the same major. The Action rejects a cross-major override.
+
+The v2.0.0 release established the `v2` Action tag. `v1` remains on the 1.x
+release line; a major release never advances another major's floating tag.
+Consumers must opt into v2 by changing their Action ref, or pin both their
+Azure template and binary to v2.0.0. See
+[Upgrading to v2](docs/guides/upgrading-v2.md).
 
 ## Publishing to the GitHub Marketplace
 
@@ -49,7 +56,7 @@ Listing the Action on the [GitHub Marketplace](https://github.com/marketplace)
 is separate from release automation and is a **manual, one-time** step.
 GitHub exposes no API for the *Publish this Action to the GitHub Marketplace*
 toggle, so neither release-please nor GoReleaser can set it. The listing only
-adds discoverability: `skaphos/oiax@v1` resolves from tags and release assets
+adds discoverability: `skaphos/oiax@v2` resolves from tags and release assets
 whether or not a listing exists.
 
 The listing anchors to a **release** — you tick the checkbox on the release
@@ -84,6 +91,15 @@ must be allowed to create immutable `vMAJOR.MINOR.PATCH` tags and
 force-update only the floating `vMAJOR` tags (for example `v1`).
 
 ## Governance
+
+The platform support change in [ADR 0016](docs/adr/0016-linux-automation-support.md)
+is a breaking support-policy change: production automation is supported on
+Linux only. macOS/Windows artifacts remain published for best-effort local
+use; retaining an artifact does not promise full integration support.
+The implementation PR must retain its conventional-commit `!` marker and
+`BREAKING CHANGE:` migration text when squash-merged so release-please
+selects a major release. No manual manifest, changelog, or tag edits are needed.
+See [the operator migration](docs/reference/platform-support.md#migration).
 
 Release workflows, `release-please-config.json`,
 `.release-please-manifest.json`, and this document are code-owner gated

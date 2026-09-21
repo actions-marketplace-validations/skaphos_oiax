@@ -6,24 +6,34 @@ It assumes you have a branch-per-environment repository — long-lived
 branches like `development`, `test`, `qa`, `main` — and promote changes
 between them with pull requests.
 
-> **Release status.** Oiax is released: the `skaphos/oiax@v1` Action and
+> **Release status.** Oiax is released: the `skaphos/oiax@v2` Action and
 > per-tag prebuilt binaries (each with a `checksums.txt`) are published,
-> and `@v1` tracks the latest `v1.x.y`. The Action is the production path;
+> and `@v2` tracks the latest `v2.x.y`. The Action is the production path;
 > build from source (below) when you want to track `main` or work on Oiax
 > itself.
+
+Already running v1? Follow [Upgrading to v2](upgrading-v2.md) for the version
+pin changes, Linux support boundary, and optional notification rollout.
 
 ## 1. Install
 
 ### From source
 
-Requires **Go 1.26 or newer**:
+Requires **Go 1.27 or newer**:
 
 ```bash
-go install github.com/skaphos/oiax/cmd/oiax@latest
+go install github.com/skaphos/oiax/v2/cmd/oiax@latest
 ```
 
 This builds the CLI from `main` and drops the `oiax` binary in
 `$(go env GOPATH)/bin`. Make sure that directory is on your `PATH`.
+
+The `/v2` is required: Go resolves a module released at v2 or later only when
+its path carries the major version. It also dates the route. v2.0.0 was
+published before the module path was corrected
+([ADR 0017](../adr/0017-go-module-major-version-suffix.md)), so the proxy
+cannot serve it, and `go install` reaches 2.x only from the first release cut
+afterwards. For exactly 2.0.0, use a prebuilt archive instead.
 
 Confirm it runs:
 
@@ -52,13 +62,20 @@ the [GitHub Action](github-action.md) downloads and verifies them for you.
 That is the intended production path — you will rarely install the binary
 by hand on a CI runner.
 
+Use Linux amd64/arm64 for supported automation. macOS/Windows binaries remain
+available for best-effort local inspection and development, with build/unit
+portability checks rather than full integration validation. If existing
+standalone jobs run on those operating systems, move them to Linux before
+adopting v2.0.0 or newer, which introduces this support boundary. See
+[platform support and migration](../reference/platform-support.md).
+
 ### git version
 
 `plan` and `reconcile` shell out to `git` and require **git 2.45 or
 newer** (backflow uses `git cherry-pick --empty=drop`, added in 2.45).
 The floor is checked once at startup; on older git you get a clear error
 naming the required and detected versions. The `validate` and `graph`
-inspection commands do not need it. `ubuntu-latest` on GitHub Actions
+inspection commands do not need it. `ubuntu-24.04` on GitHub Actions
 satisfies the floor.
 
 ## 2. Write your first graph

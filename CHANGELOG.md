@@ -1,5 +1,48 @@
 # Changelog
 
+## [2.1.0](https://github.com/skaphos/oiax/compare/v2.0.2...v2.1.0) (2026-09-10)
+
+
+### Features
+
+* **cli:** add an audited recovery for an unreachable accepted config revision ([#103](https://github.com/skaphos/oiax/issues/103)) ([2d40abe](https://github.com/skaphos/oiax/commit/2d40abe206c0e9102cac474f0fcd77ad560d68eb))
+
+## [2.0.2](https://github.com/skaphos/oiax/compare/v2.0.1...v2.0.2) (2026-09-10)
+
+
+### Bug Fixes
+
+* **backflow:** recognise cherry-pick returns that have promoted back onto the source ([#90](https://github.com/skaphos/oiax/issues/90)) ([24d495c](https://github.com/skaphos/oiax/commit/24d495c9c8f17a7daa6736605ee30c5be989fc87))
+* **forge/github:** bound lifecycle discovery by its scan interval ([#102](https://github.com/skaphos/oiax/issues/102)) ([68e6562](https://github.com/skaphos/oiax/commit/68e656215f1999b9f7da454a01fa76b95f0e1f7c))
+* **forge/github:** take request-created membership from the forge, not the body ([#104](https://github.com/skaphos/oiax/issues/104)) ([dd3d09b](https://github.com/skaphos/oiax/commit/dd3d09bcd759b69764e9c99f4dc94ca2fee0af5b)), closes [#96](https://github.com/skaphos/oiax/issues/96)
+* **notification:** abandon permanently failing deliveries and bound the webhook envelope ([#101](https://github.com/skaphos/oiax/issues/101)) ([9c1be94](https://github.com/skaphos/oiax/commit/9c1be94f6992c6013f888a42417854b9ed2f09f2))
+* **notifications:** render GitHub request-created commit membership from the verified origin ([#89](https://github.com/skaphos/oiax/issues/89)) ([6edb0ed](https://github.com/skaphos/oiax/commit/6edb0ed324567999b733e04f77f7b71add67f18d)), closes [#88](https://github.com/skaphos/oiax/issues/88)
+* **notifications:** surface receiver status and batch ledger writes per run ([#92](https://github.com/skaphos/oiax/issues/92)) ([0351ca1](https://github.com/skaphos/oiax/commit/0351ca132240bb2f9148d0fe33656745916a51cd))
+
+## [2.0.1](https://github.com/skaphos/oiax/compare/v2.0.0...v2.0.1) (2026-09-06)
+
+
+### Bug Fixes
+
+* **build:** carry the /v2 major-version suffix in the Go module path ([#82](https://github.com/skaphos/oiax/issues/82)) ([874d555](https://github.com/skaphos/oiax/commit/874d555f02073f89fc5b7a015ed58c93296c6d06))
+
+## [2.0.0](https://github.com/skaphos/oiax/compare/v1.3.0...v2.0.0) (2026-09-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **platform:** support production automation on Linux only
+
+### Features
+
+* **notifications:** checkpoint notification delivery implementation ([#77](https://github.com/skaphos/oiax/issues/77)) ([d2ba384](https://github.com/skaphos/oiax/commit/d2ba384e316d2b74a61b78311eb0ffe316de64c9))
+* **platform:** support production automation on Linux only ([ec43b8e](https://github.com/skaphos/oiax/commit/ec43b8ec87ab3d92a62ab6f2cba1be0ac9f06429))
+
+
+### Migration Notes
+
+* move standalone macOS/Windows automation to Linux; native binaries remain best-effort local tools ([ec43b8e](https://github.com/skaphos/oiax/commit/ec43b8ec87ab3d92a62ab6f2cba1be0ac9f06429))
+
 ## [1.3.0](https://github.com/skaphos/oiax/compare/v1.2.0...v1.3.0) (2026-07-29)
 
 

@@ -59,6 +59,7 @@ The rest of this guide explains each part and why it is there.
 | `config` | `.oiax.yaml` | Path to the configuration file. |
 | `config-ref` | *(empty)* | Ref to read configuration from. Empty means the repository default branch — the [pinned-ref](promotion-graphs.md#where-configuration-is-read-from) default. |
 | `token` | `${{ github.token }}` | Token for forge API calls and pushing `oiax/` branches. **Change this** — see [Tokens](#tokens). |
+| `trusted-authors` | *(empty)* | Comma-separated extra GitHub logins whose pull requests may be Oiax-managed. The token's own identity is always trusted; list a **previous** identity here when you change tokens — see [Changing the token identity](tokens.md#changing-the-token-identity). |
 | `version` | Action ref's release | Optional exact binary override, e.g. `v2.0.0`. By default `@v2` reads the release manifest at that ref, so wrapper and binary advance together within v2. A cross-major override is rejected. |
 
 Release automation advances the floating `v2` tag only after a full
@@ -218,6 +219,13 @@ duplicate promotion requests, and backflow branch names are
 deterministic), so overlapping runs converge rather than collide. Use
 `cancel-in-progress: false` so a repair run is not cancelled midway.
 
+A queued run, or a re-run of an earlier run, plans against each branch's
+fetched tip, not the commit the run was started for: the Action fetches
+every branch into `origin/*` before Oiax runs, and Oiax reads
+`origin/<branch>` in preference to the checked-out head. When the two
+differ, the log says `planning against the fetched origin tip …`, which
+explains why a re-run's numbers differ from the original run's.
+
 ## Tokens
 
 This is the one setup step that trips everyone up.
@@ -259,10 +267,21 @@ When it runs under Actions, Oiax:
 - appends a Markdown table of the plan to the job's **step summary**
   (`$GITHUB_STEP_SUMMARY`), so the run page shows what it did at a glance;
 - surfaces warnings and errors as workflow **annotations** (`::warning::`
-  / `::error::` on stderr), so they appear inline in the run.
+  / `::error::` on stderr), so they appear inline in the run;
+- when a backflow replay conflicts, appends one **Backflow conflict**
+  section per conflicting edge after the plan table, and emits one
+  warning per edge whose last words point at the steps: the conflict
+  issue's address, or this run's summary when no issue could be kept.
+  See [When a replay conflicts](backflow.md#when-a-replay-conflicts).
 
 Machine output (`-o json`) always goes to stdout uncorrupted; annotations
-and logs go to stderr.
+and logs go to stderr. Every log line, annotation or not, has CI command
+sequences (`::`, `##vso[`, `##[`) from untrusted text such as commit
+subjects or forge errors broken, so they cannot inject a workflow command.
+The conflict sections share the step summary's 1 MiB limit with the plan
+table; when they would not fit, later sections are shortened, and when
+none fits, no section is written and the warnings point at the backflow
+guide instead.
 
 ## Auditable sign-off on promotions
 
